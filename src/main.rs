@@ -1,4 +1,5 @@
 mod db;
+mod index;
 mod jsonl;
 mod ollama;
 mod read;
@@ -115,6 +116,14 @@ fn find_session_file(projects_dir: &Path, session_id: &str) -> Result<std::path:
     anyhow::bail!("Session file not found: {session_id}")
 }
 
+fn run_index(force: bool) -> Result<(), anyhow::Error> {
+    let claude_dir = dirs::home_dir()
+        .expect("Could not determine home directory")
+        .join(".claude");
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(index::run_index(&claude_dir, force))
+}
+
 fn main() {
     let cli = Cli::parse();
 
@@ -127,8 +136,7 @@ fn main() {
             run_read(&session_id, verbose, around.as_deref())
         }
         Commands::Index { force } => {
-            eprintln!("index not yet implemented: force={force}");
-            Ok(())
+            run_index(force)
         }
         Commands::Status => {
             eprintln!("status not yet implemented");
