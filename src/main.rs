@@ -1,3 +1,6 @@
+mod db;
+mod jsonl;
+
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
