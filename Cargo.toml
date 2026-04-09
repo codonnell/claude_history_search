@@ -1,0 +1,17 @@
+[package]
+name = "claude-history-search"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+rusqlite = { version = "0.31", features = ["bundled"] }
+sqlite-vec = "0.0.1-alpha.7"
+ollama-rs = "0.3"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+zerocopy = { version = "0.7", features = ["derive"] }
+anyhow = "1"
+dirs = "5"
