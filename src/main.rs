@@ -1,5 +1,6 @@
 mod db;
 mod jsonl;
+mod ollama;
 
 use clap::{Parser, Subcommand};
 
