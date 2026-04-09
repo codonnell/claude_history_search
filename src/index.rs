@@ -153,8 +153,24 @@ pub async fn run_index(claude_dir: &Path, force: bool) -> Result<()> {
 
         let chunks = chunk_messages(&messages, 750);
 
-        let chunk_texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
-        let embeddings = client.embed_batch(&chunk_texts).await?;
+        // Truncate chunk texts to stay within nomic-embed-text's 8K token context (~32K chars)
+        let max_chars = 30000;
+        let chunk_texts: Vec<String> = chunks.iter().map(|c| {
+            if c.text.len() > max_chars {
+                c.text[..max_chars].to_string()
+            } else {
+                c.text.clone()
+            }
+        }).collect();
+
+        let embeddings = match client.embed_batch(&chunk_texts).await {
+            Ok(embs) => embs,
+            Err(e) => {
+                eprintln!("Warning: failed to embed session {session_id}: {e}");
+                skipped += 1;
+                continue;
+            }
+        };
 
         let first_ts = messages.first().and_then(|m| parse_timestamp(&m.timestamp));
         let last_ts = messages.last().and_then(|m| parse_timestamp(&m.timestamp));
