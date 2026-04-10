@@ -72,7 +72,7 @@ fn run_read(session_id: &str, verbose: bool, around: Option<&str>) -> Result<(),
             let conn = db::open(&db_path)?;
             let rt = tokio::runtime::Runtime::new()?;
             let client = ollama::EmbeddingClient::new("nomic-embed-text");
-            let query_emb = rt.block_on(client.embed_single(query))?;
+            let query_emb = rt.block_on(client.embed_single(&format!("search_query: {query}")))?;
             let normalized = ollama::normalize(&query_emb);
             let matches = db::search_chunks(&conn, &normalized, 50)?;
             let ranges: Vec<(i64, i64)> = matches

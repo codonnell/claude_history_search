@@ -15,7 +15,7 @@ pub async fn run_search(claude_dir: &Path, query: &str, top: usize) -> Result<()
 
     let client = EmbeddingClient::new("nomic-embed-text");
     let query_emb = client
-        .embed_single(query)
+        .embed_single(&format!("search_query: {query}"))
         .await
         .context("Failed to embed query — is Ollama running?")?;
     let normalized = ollama::normalize(&query_emb);

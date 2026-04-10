@@ -151,26 +151,31 @@ pub async fn run_index(claude_dir: &Path, force: bool) -> Result<()> {
             continue;
         }
 
-        let chunks = chunk_messages(&messages, 750);
+        // Chunk at ~400 tokens. Ollama's nomic-embed-text effectively caps at 2048 tokens
+        // due to known bugs, and the model was trained on 2048-token chunks.
+        // 400 tokens ≈ 1600 chars for English, but code is ~1:1 char:token.
+        let chunks = chunk_messages(&messages, 400);
 
-        // Truncate chunk texts to stay within nomic-embed-text's 8K token context (~32K chars)
-        let max_chars = 30000;
-        let chunk_texts: Vec<String> = chunks.iter().map(|c| {
-            if c.text.len() > max_chars {
-                c.text[..max_chars].to_string()
-            } else {
-                c.text.clone()
+        // Embed chunks one at a time, skipping any that fail (e.g., too long).
+        // nomic-embed-text expects "search_document: " prefix for indexing.
+        let max_chars = 1600;
+        let mut successful_chunks: Vec<(usize, Vec<f32>)> = Vec::new();
+        for (ci, chunk) in chunks.iter().enumerate() {
+            let truncated: String = chunk.text.chars().take(max_chars).collect();
+            let prefixed = format!("search_document: {truncated}");
+            match client.embed_single(&prefixed).await {
+                Ok(emb) => successful_chunks.push((ci, emb)),
+                Err(e) => {
+                    eprintln!("Warning: skipping chunk {ci} of {session_id} ({} chars): {e}", chunk.text.len());
+                }
             }
-        }).collect();
+        }
 
-        let embeddings = match client.embed_batch(&chunk_texts).await {
-            Ok(embs) => embs,
-            Err(e) => {
-                eprintln!("Warning: failed to embed session {session_id}: {e}");
-                skipped += 1;
-                continue;
-            }
-        };
+        if successful_chunks.is_empty() {
+            eprintln!("Warning: no chunks could be embedded for {session_id}");
+            skipped += 1;
+            continue;
+        }
 
         let first_ts = messages.first().and_then(|m| parse_timestamp(&m.timestamp));
         let last_ts = messages.last().and_then(|m| parse_timestamp(&m.timestamp));
@@ -191,12 +196,13 @@ pub async fn run_index(claude_dir: &Path, force: bool) -> Result<()> {
             last_timestamp: last_ts,
         })?;
 
-        for (i, (chunk, emb)) in chunks.iter().zip(embeddings.iter()).enumerate() {
+        for (ci, emb) in &successful_chunks {
+            let chunk = &chunks[*ci];
             let normalized = ollama::normalize(emb);
             db::insert_chunk(
                 &conn,
                 &session_id,
-                i as i32,
+                *ci as i32,
                 &chunk.text,
                 chunk.start_line as i64,
                 chunk.end_line as i64,
