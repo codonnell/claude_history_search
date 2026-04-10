@@ -133,6 +133,70 @@ fn run_index(force: bool) -> Result<(), anyhow::Error> {
     rt.block_on(index::run_index(&claude_dir, force))
 }
 
+fn run_status() -> Result<(), anyhow::Error> {
+    let claude_dir = dirs::home_dir()
+        .expect("Could not determine home directory")
+        .join(".claude");
+    let db_path = claude_dir.join("history-search.db");
+
+    if !db_path.exists() {
+        println!("No index found. Run `claude-history-search index` first.");
+        return Ok(());
+    }
+
+    let conn = db::open(&db_path)?;
+
+    let sessions = db::list_sessions(&conn)?;
+    let total_chunks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
+
+    // Count pending sessions
+    let projects_dir = claude_dir.join("projects");
+    let files = index::discover_session_files(&projects_dir)?;
+    let existing: std::collections::HashMap<String, &db::SessionRow> =
+        sessions.iter().map(|s| (s.id.clone(), s)).collect();
+
+    let mut pending = 0;
+    for file_path in &files {
+        let session_id = match index::session_id_from_path(file_path) {
+            Some(id) => id,
+            None => continue,
+        };
+        if let Ok(metadata) = std::fs::metadata(file_path) {
+            let mtime = metadata
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let size = metadata.len() as i64;
+            match existing.get(&session_id) {
+                Some(s) if s.file_mtime == mtime && s.file_size == size => {}
+                _ => pending += 1,
+            }
+        }
+    }
+
+    let last_index = db::get_last_index_time(&conn)?;
+    let last_index_str = last_index
+        .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .unwrap_or_else(|| "never".to_string());
+
+    let db_size = std::fs::metadata(&db_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let db_size_mb = db_size as f64 / (1024.0 * 1024.0);
+
+    println!("Sessions indexed: {}", sessions.len());
+    println!("Sessions pending: {pending}");
+    println!("Total chunks: {total_chunks}");
+    println!("Last index run: {last_index_str}");
+    println!("Index size: {db_size_mb:.1} MB");
+
+    Ok(())
+}
+
 fn main() {
     let cli = Cli::parse();
 
@@ -146,10 +210,7 @@ fn main() {
         Commands::Index { force } => {
             run_index(force)
         }
-        Commands::Status => {
-            eprintln!("status not yet implemented");
-            Ok(())
-        }
+        Commands::Status => run_status(),
     };
 
     if let Err(e) = result {
