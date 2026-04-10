@@ -3,6 +3,7 @@ mod index;
 mod jsonl;
 mod ollama;
 mod read;
+mod search;
 
 use clap::{Parser, Subcommand};
 use std::path::Path;
@@ -116,6 +117,14 @@ fn find_session_file(projects_dir: &Path, session_id: &str) -> Result<std::path:
     anyhow::bail!("Session file not found: {session_id}")
 }
 
+fn run_search_cmd(query: &str, top: usize) -> Result<(), anyhow::Error> {
+    let claude_dir = dirs::home_dir()
+        .expect("Could not determine home directory")
+        .join(".claude");
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(search::run_search(&claude_dir, query, top))
+}
+
 fn run_index(force: bool) -> Result<(), anyhow::Error> {
     let claude_dir = dirs::home_dir()
         .expect("Could not determine home directory")
@@ -129,8 +138,7 @@ fn main() {
 
     let result = match cli.command {
         Commands::Search { query, top } => {
-            eprintln!("search not yet implemented: query={query}, top={top}");
-            Ok(())
+            run_search_cmd(&query, top)
         }
         Commands::Read { session_id, verbose, around } => {
             run_read(&session_id, verbose, around.as_deref())
