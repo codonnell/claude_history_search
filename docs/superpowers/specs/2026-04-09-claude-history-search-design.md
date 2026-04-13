@@ -68,13 +68,13 @@ Embeds the query via Ollama, searches the vector index, groups results by sessio
 **Output format:**
 ```
 Session: 3553fcb9-...
-Project: just-grant
+Project: my-project
 Date: 2026-03-08
 Messages: 142
 Score: 0.87
 ---
 Session: d81a32f7-...
-Project: just-grant
+Project: my-project
 Date: 2026-03-09
 Messages: 89
 Score: 0.82

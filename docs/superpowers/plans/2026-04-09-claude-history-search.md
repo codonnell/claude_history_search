@@ -1134,7 +1134,7 @@ Expected: all 4 tests pass.
 - [ ] **Step 4: Test manually against real data**
 
 ```bash
-# Pick a real session ID from the just-grant project
+# Pick a real session ID from one of your projects
 cargo run -- read fac1ddce-654b-4ac1-9883-cff9522a18d9 | head -20
 cargo run -- read fac1ddce-654b-4ac1-9883-cff9522a18d9 --verbose | head -40
 ```

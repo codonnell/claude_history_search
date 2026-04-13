@@ -16,7 +16,7 @@ Claude Code stores every conversation as JSONL under `~/.claude/projects/`. This
 ## Installation
 
 ```sh
-git clone https://github.com/chrisodonnell/claude_history_search.git
+git clone https://github.com/codonnell/claude_history_search.git
 cd claude_history_search
 just install
 ```
