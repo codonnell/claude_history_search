@@ -2,7 +2,6 @@ mod db;
 mod index;
 mod jsonl;
 mod llama;
-mod ollama;
 mod read;
 mod search;
 
@@ -48,11 +47,15 @@ enum Commands {
     Status,
 }
 
-fn run_read(session_id: &str, verbose: bool, around: Option<&str>) -> Result<(), anyhow::Error> {
-    let claude_dir = dirs::home_dir()
+fn claude_dir() -> std::path::PathBuf {
+    dirs::home_dir()
         .expect("Could not determine home directory")
-        .join(".claude");
-    let db_path = claude_dir.join("history-search.db");
+        .join(".claude")
+}
+
+fn run_read(session_id: &str, verbose: bool, around: Option<&str>) -> Result<(), anyhow::Error> {
+    let claude_dir = claude_dir();
+    let db_path = llama::db_path();
 
     // Find the session file - check DB first, then scan
     let file_path = if db_path.exists() {
@@ -71,10 +74,10 @@ fn run_read(session_id: &str, verbose: bool, around: Option<&str>) -> Result<(),
     let around_ranges = if let Some(query) = around {
         if db_path.exists() {
             let conn = db::open(&db_path)?;
-            let rt = tokio::runtime::Runtime::new()?;
-            let client = ollama::EmbeddingClient::new("nomic-embed-text");
-            let query_emb = rt.block_on(client.embed_single(&format!("search_query: {query}")))?;
-            let normalized = ollama::normalize(&query_emb);
+            let model_path = llama::ensure_model()?;
+            let client = llama::EmbeddingClient::new(&model_path)?;
+            let query_emb = client.embed_single(&format!("search_query: {query}"))?;
+            let normalized = llama::normalize(&query_emb);
             let matches = db::search_chunks(&conn, &normalized, 50)?;
             let ranges: Vec<(i64, i64)> = matches
                 .iter()
@@ -119,26 +122,17 @@ fn find_session_file(projects_dir: &Path, session_id: &str) -> Result<std::path:
 }
 
 fn run_search_cmd(query: &str, top: usize) -> Result<(), anyhow::Error> {
-    let claude_dir = dirs::home_dir()
-        .expect("Could not determine home directory")
-        .join(".claude");
-    let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(search::run_search(&claude_dir, query, top))
+    let claude_dir = claude_dir();
+    search::run_search(&claude_dir, query, top)
 }
 
 fn run_index(force: bool) -> Result<(), anyhow::Error> {
-    let claude_dir = dirs::home_dir()
-        .expect("Could not determine home directory")
-        .join(".claude");
-    let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(index::run_index(&claude_dir, force))
+    let claude_dir = claude_dir();
+    index::run_index(&claude_dir, force)
 }
 
 fn run_status() -> Result<(), anyhow::Error> {
-    let claude_dir = dirs::home_dir()
-        .expect("Could not determine home directory")
-        .join(".claude");
-    let db_path = claude_dir.join("history-search.db");
+    let db_path = llama::db_path();
 
     if !db_path.exists() {
         println!("No index found. Run `claude-history-search index` first.");
@@ -152,6 +146,7 @@ fn run_status() -> Result<(), anyhow::Error> {
         .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
 
     // Count pending sessions
+    let claude_dir = claude_dir();
     let projects_dir = claude_dir.join("projects");
     let files = index::discover_session_files(&projects_dir)?;
     let existing: std::collections::HashMap<String, &db::SessionRow> =

@@ -1,24 +1,25 @@
 use crate::db::{self, ChunkMatch};
-use crate::ollama::{self, EmbeddingClient};
+use crate::llama::{self, EmbeddingClient};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::Path;
 
 /// Run the search command.
-pub async fn run_search(claude_dir: &Path, query: &str, top: usize) -> Result<()> {
-    let db_path = claude_dir.join("history-search.db");
+pub fn run_search(_claude_dir: &Path, query: &str, top: usize) -> Result<()> {
+    let db_path = llama::db_path();
     if !db_path.exists() {
         anyhow::bail!("No index found. Run `claude-history-search index` first.");
     }
 
     let conn = db::open(&db_path)?;
 
-    let client = EmbeddingClient::new("nomic-embed-text");
+    let model_path = llama::ensure_model()?;
+    let client = EmbeddingClient::new(&model_path)
+        .context("Failed to load embedding model")?;
     let query_emb = client
         .embed_single(&format!("search_query: {query}"))
-        .await
-        .context("Failed to embed query — is Ollama running?")?;
-    let normalized = ollama::normalize(&query_emb);
+        .context("Failed to embed query")?;
+    let normalized = llama::normalize(&query_emb);
 
     let matches = db::search_chunks(&conn, &normalized, top * 10)?;
 
