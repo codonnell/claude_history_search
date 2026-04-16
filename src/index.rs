@@ -12,32 +12,134 @@ pub struct Chunk {
     pub end_line: usize,
 }
 
+/// Split text into segments of at most `max_tokens` tokens, preferring natural boundaries.
+/// Tries paragraph boundaries (\n\n) first, then line boundaries (\n).
+/// A single line exceeding max_tokens becomes its own segment unsplit.
+fn split_text_at_boundaries(
+    text: &str,
+    max_tokens: usize,
+    token_count: &dyn Fn(&str) -> usize,
+) -> Vec<String> {
+    if token_count(text) <= max_tokens {
+        return vec![text.to_string()];
+    }
+
+    // Try splitting on paragraph boundaries
+    let paragraphs: Vec<&str> = text.split("\n\n").collect();
+    if paragraphs.len() > 1 {
+        return accumulate_segments(&paragraphs, "\n\n", max_tokens, token_count);
+    }
+
+    // Fall back to line boundaries
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() > 1 {
+        return accumulate_segments(&lines, "\n", max_tokens, token_count);
+    }
+
+    // Single block with no boundaries — return as-is
+    vec![text.to_string()]
+}
+
+/// Accumulate text pieces into segments, joining with `separator`,
+/// flushing when the next piece would exceed `max_tokens`.
+fn accumulate_segments(
+    pieces: &[&str],
+    separator: &str,
+    max_tokens: usize,
+    token_count: &dyn Fn(&str) -> usize,
+) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+
+    for piece in pieces {
+        if piece.is_empty() {
+            continue;
+        }
+
+        let candidate = if current.is_empty() {
+            piece.to_string()
+        } else {
+            format!("{current}{separator}{piece}")
+        };
+
+        if token_count(&candidate) > max_tokens {
+            if !current.is_empty() {
+                segments.push(std::mem::take(&mut current));
+            }
+            // If this single piece exceeds max_tokens and we're at paragraph level,
+            // try splitting it further at line boundaries
+            if token_count(piece) > max_tokens && separator == "\n\n" {
+                let sub = split_text_at_boundaries(piece, max_tokens, token_count);
+                segments.extend(sub);
+            } else {
+                current = piece.to_string();
+            }
+        } else {
+            current = candidate;
+        }
+    }
+
+    if !current.is_empty() {
+        segments.push(current);
+    }
+
+    segments
+}
+
 /// Split parsed messages into chunks of approximately `target_tokens` tokens.
-/// Chunk boundaries align to message boundaries.
-/// Rough token estimate: 1 token ~ 4 chars.
-pub fn chunk_messages(messages: &[ParsedMessage], target_tokens: usize) -> Vec<Chunk> {
-    let target_chars = target_tokens * 4;
+/// Chunk boundaries align to message boundaries where possible.
+/// Messages exceeding `target_tokens` are split at natural text boundaries.
+pub fn chunk_messages(
+    messages: &[ParsedMessage],
+    target_tokens: usize,
+    token_count: &dyn Fn(&str) -> usize,
+) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     let mut current_text = String::new();
+    let mut current_tokens = 0;
     let mut current_start = 0;
     let mut current_end = 0;
 
     for msg in messages {
         let label = format!("{}: {}\n", msg.role, msg.text);
+        let label_tokens = token_count(&label);
 
-        if !current_text.is_empty() && current_text.len() + label.len() > target_chars {
+        if label_tokens > target_tokens {
+            // Oversized message: flush current chunk, then split the message
+            if !current_text.is_empty() {
+                chunks.push(Chunk {
+                    text: std::mem::take(&mut current_text),
+                    start_line: current_start,
+                    end_line: current_end,
+                });
+                current_tokens = 0;
+            }
+
+            let segments = split_text_at_boundaries(&label, target_tokens, token_count);
+            for segment in segments {
+                chunks.push(Chunk {
+                    text: segment,
+                    start_line: msg.line_number,
+                    end_line: msg.line_number,
+                });
+            }
+            continue;
+        }
+
+        if !current_text.is_empty() && current_tokens + label_tokens > target_tokens {
             chunks.push(Chunk {
-                text: current_text.clone(),
+                text: std::mem::take(&mut current_text),
                 start_line: current_start,
                 end_line: current_end,
             });
-            current_text.clear();
+            current_tokens = 0;
         }
 
         if current_text.is_empty() {
             current_start = msg.line_number;
         }
         current_text.push_str(&label);
+        current_tokens += label_tokens;
         current_end = msg.line_number;
     }
 
@@ -154,7 +256,7 @@ pub async fn run_index(claude_dir: &Path, force: bool) -> Result<()> {
         // Chunk at ~400 tokens. Ollama's nomic-embed-text effectively caps at 2048 tokens
         // due to known bugs, and the model was trained on 2048-token chunks.
         // 400 tokens ≈ 1600 chars for English, but code is ~1:1 char:token.
-        let chunks = chunk_messages(&messages, 400);
+        let chunks = chunk_messages(&messages, 400, &|s: &str| s.len() / 4 + 1);
 
         // Embed chunks one at a time, skipping any that fail (e.g., too long).
         // nomic-embed-text expects "search_document: " prefix for indexing.
@@ -240,6 +342,11 @@ fn parse_timestamp(ts: &str) -> Option<i64> {
 mod tests {
     use super::*;
 
+    /// Simple token counter for tests: 1 token per word (split on whitespace).
+    fn test_token_count(text: &str) -> usize {
+        text.split_whitespace().count()
+    }
+
     #[test]
     fn test_chunk_messages_single() {
         let msgs = vec![ParsedMessage {
@@ -248,7 +355,7 @@ mod tests {
             timestamp: "2026-01-01T00:00:00Z".to_string(),
             line_number: 1,
         }];
-        let chunks = chunk_messages(&msgs, 1000);
+        let chunks = chunk_messages(&msgs, 100, &test_token_count);
         assert_eq!(chunks.len(), 1);
         assert!(chunks[0].text.contains("Hello"));
         assert_eq!(chunks[0].start_line, 1);
@@ -260,16 +367,84 @@ mod tests {
         let msgs: Vec<ParsedMessage> = (0..10)
             .map(|i| ParsedMessage {
                 role: "user".to_string(),
-                text: format!("Message number {i} with some padding text to make it longer."),
+                text: format!("Message number {i} with some padding text to make it longer"),
                 timestamp: format!("2026-01-01T00:{i:02}:00Z"),
                 line_number: i + 1,
             })
             .collect();
-        let chunks = chunk_messages(&msgs, 30);
+        // Each message is "user: Message number N with some padding text to make it longer\n"
+        // which is ~12 words. With target=20 words, we should get ~1-2 messages per chunk.
+        let chunks = chunk_messages(&msgs, 20, &test_token_count);
         assert!(chunks.len() > 1);
         for chunk in &chunks {
             assert!(chunk.start_line <= chunk.end_line);
         }
+    }
+
+    #[test]
+    fn test_chunk_messages_oversized_message_splits() {
+        // One message with multiple paragraphs that exceeds the target
+        let long_text = "First paragraph with some words.\n\nSecond paragraph with more words.\n\nThird paragraph with even more words.";
+        let msgs = vec![ParsedMessage {
+            role: "assistant".to_string(),
+            text: long_text.to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            line_number: 1,
+        }];
+        // Target 10 words — the full message (~17 words) exceeds this,
+        // so it should be split at paragraph boundaries.
+        let chunks = chunk_messages(&msgs, 10, &test_token_count);
+        assert!(chunks.len() > 1, "Expected oversized message to be split, got {} chunks", chunks.len());
+        // All chunks should reference the same line number
+        for chunk in &chunks {
+            assert_eq!(chunk.start_line, 1);
+            assert_eq!(chunk.end_line, 1);
+        }
+    }
+
+    #[test]
+    fn test_chunk_messages_preserves_all_content() {
+        let msgs: Vec<ParsedMessage> = (0..5)
+            .map(|i| ParsedMessage {
+                role: "user".to_string(),
+                text: format!("Message {i}"),
+                timestamp: format!("2026-01-01T00:{i:02}:00Z"),
+                line_number: i + 1,
+            })
+            .collect();
+        let chunks = chunk_messages(&msgs, 5, &test_token_count);
+        let all_text: String = chunks.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join("");
+        for i in 0..5 {
+            assert!(all_text.contains(&format!("Message {i}")), "Missing Message {i}");
+        }
+    }
+
+    #[test]
+    fn test_split_text_at_boundaries_paragraphs() {
+        let text = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.";
+        // Each paragraph is ~2 words. Target 3 words — should split into individual paragraphs.
+        let segments = split_text_at_boundaries(text, 3, &test_token_count);
+        assert!(segments.len() > 1);
+        // Recombined text should contain all paragraphs
+        let combined = segments.join(" ");
+        assert!(combined.contains("First paragraph."));
+        assert!(combined.contains("Third paragraph."));
+    }
+
+    #[test]
+    fn test_split_text_at_boundaries_lines() {
+        let text = "Line one words here.\nLine two words here.\nLine three words here.";
+        // Each line is ~4 words. Target 5 words — should split on line boundaries.
+        let segments = split_text_at_boundaries(text, 5, &test_token_count);
+        assert!(segments.len() > 1);
+    }
+
+    #[test]
+    fn test_split_text_small_enough() {
+        let text = "Short text.";
+        let segments = split_text_at_boundaries(text, 100, &test_token_count);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0], "Short text.");
     }
 
     #[test]
