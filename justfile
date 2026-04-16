@@ -13,7 +13,7 @@ install: build
 test:
     cargo test
 
-# Build the search index (requires Ollama running with nomic-embed-text)
+# Build the search index (auto-downloads model on first run)
 index:
     cargo run -- index
 
