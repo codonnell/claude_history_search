@@ -88,6 +88,7 @@ impl EmbeddingClient {
 
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(2048))
+            .with_n_ubatch(2048)
             .with_embeddings(true);
         let mut ctx = self.model
             .new_context(&self.backend, ctx_params)
