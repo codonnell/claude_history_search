@@ -1,6 +1,7 @@
 mod db;
 mod index;
 mod jsonl;
+mod llama;
 mod ollama;
 mod read;
 mod search;
