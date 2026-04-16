@@ -1,5 +1,12 @@
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::llama_backend::LlamaBackend;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::AddBos;
+use llama_cpp_2::model::LlamaModel;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 
 const MODEL_URL: &str = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf";
 const MODEL_FILENAME: &str = "nomic-embed-text-v1.5.Q8_0.gguf";
@@ -53,6 +60,63 @@ pub fn ensure_model() -> Result<PathBuf> {
 
     eprintln!("Model downloaded to {}", path.display());
     Ok(path)
+}
+
+/// A synchronous embedding client backed by llama.cpp (in-process).
+pub struct EmbeddingClient {
+    backend: LlamaBackend,
+    model: LlamaModel,
+}
+
+impl EmbeddingClient {
+    /// Load the GGUF model at `model_path` and initialize the llama.cpp backend.
+    pub fn new(model_path: &Path) -> Result<Self> {
+        let backend = LlamaBackend::init()
+            .context("Failed to initialize llama.cpp backend")?;
+        let model_params = LlamaModelParams::default();
+        let model = LlamaModel::load_from_file(&backend, model_path, &model_params)
+            .context("Failed to load embedding model")?;
+        Ok(Self { backend, model })
+    }
+
+    /// Tokenize `text`, run a forward pass with embeddings enabled, and return
+    /// the sequence embedding vector.
+    pub fn embed_single(&self, text: &str) -> Result<Vec<f32>> {
+        let tokens = self.model
+            .str_to_token(text, AddBos::Always)
+            .context("Failed to tokenize text")?;
+
+        let ctx_params = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(2048))
+            .with_embeddings(true);
+        let mut ctx = self.model
+            .new_context(&self.backend, ctx_params)
+            .context("Failed to create embedding context")?;
+
+        let mut batch = LlamaBatch::new(ctx.n_ctx() as usize, 1);
+        batch
+            .add_sequence(&tokens, 0, false)
+            .context("Failed to add tokens to batch")?;
+
+        ctx.clear_kv_cache();
+        ctx.decode(&mut batch)
+            .context("Failed to generate embedding")?;
+
+        let embedding = ctx
+            .embeddings_seq_ith(0)
+            .context("Failed to extract embedding vector")?;
+
+        Ok(embedding.to_vec())
+    }
+
+    /// Return the number of tokens `text` would produce.
+    /// Falls back to `text.len() / 4` on tokenization failure.
+    pub fn token_count(&self, text: &str) -> usize {
+        self.model
+            .str_to_token(text, AddBos::Never)
+            .map(|tokens| tokens.len())
+            .unwrap_or(text.len() / 4)
+    }
 }
 
 /// Normalize a vector to unit length (for cosine similarity via L2 distance).
