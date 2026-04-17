@@ -71,8 +71,9 @@ pub struct EmbeddingClient {
 impl EmbeddingClient {
     /// Load the GGUF model at `model_path` and initialize the llama.cpp backend.
     pub fn new(model_path: &Path) -> Result<Self> {
-        let backend = LlamaBackend::init()
+        let mut backend = LlamaBackend::init()
             .context("Failed to initialize llama.cpp backend")?;
+        backend.void_logs();
         let model_params = LlamaModelParams::default();
         let model = LlamaModel::load_from_file(&backend, model_path, &model_params)
             .context("Failed to load embedding model")?;

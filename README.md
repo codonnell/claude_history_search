@@ -2,15 +2,17 @@
 
 Semantically search your Claude Code conversation history from the command line.
 
-Claude Code stores every conversation as JSONL under `~/.claude/projects/`. This tool builds a local vector index of those conversations using [Ollama](https://ollama.com) + [nomic-embed-text](https://ollama.com/library/nomic-embed-text), then lets you search them by topic rather than by exact keyword. Everything stays on your machine — no data leaves your computer.
+Claude Code stores every conversation as JSONL under `~/.claude/projects/`. This tool builds a local vector index of those conversations using [llama.cpp](https://github.com/ggml-org/llama.cpp) + [nomic-embed-text](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF), then lets you search them by topic rather than by exact keyword. The embedding model runs in-process — no external server or daemon required. Everything stays on your machine.
 
 ## Prerequisites
 
 - [Rust](https://rustup.rs) (stable toolchain)
 - [just](https://github.com/casey/just) — `brew install just`
-- [Ollama](https://ollama.com) running locally with the `nomic-embed-text` model pulled:
+- A C/C++ compiler and CMake (for building llama.cpp from source):
   ```sh
-  ollama pull nomic-embed-text
+  # macOS
+  xcode-select --install
+  brew install cmake
   ```
 
 ## Installation
@@ -23,7 +25,7 @@ just install
 
 This builds a release binary and copies it to `~/.local/bin/claude-history-search`. Make sure `~/.local/bin` is on your `PATH`.
 
-Build the initial index (this takes a few minutes on a large history):
+Build the initial index. On first run, the embedding model (~140 MB) is automatically downloaded from HuggingFace:
 
 ```sh
 claude-history-search index
@@ -82,6 +84,8 @@ The project is a single Cargo workspace. Key modules:
 - `src/search.rs` — query embedding and ranked session output
 - `src/read.rs` — session playback (user-only or verbose)
 - `src/db.rs` — SQLite schema with the [`sqlite-vec`](https://github.com/asg017/sqlite-vec) virtual table
-- `src/ollama.rs` — thin wrapper around `ollama-rs` for embeddings
+- `src/llama.rs` — in-process embedding client using `llama-cpp-2`, model download
 
-The index lives at `~/.claude/history-search.db`. Delete it to start fresh.
+Data lives under `~/.claude-history-search/`:
+- `models/nomic-embed-text-v1.5.Q8_0.gguf` — the embedding model (auto-downloaded)
+- `history-search.db` — the vector index (delete to start fresh)
