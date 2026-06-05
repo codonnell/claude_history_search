@@ -45,11 +45,11 @@ Add an entry to `crontab -e` to re-index three times a day:
 # Search conversations by topic
 claude-history-search search "bulk role selection in the policy editor"
 
-# Read a session by ID (user messages only)
+# Read a session by ID (user + assistant messages)
 claude-history-search read <session-id>
 
-# Include assistant responses
-claude-history-search read <session-id> --verbose
+# Show only user messages
+claude-history-search read <session-id> --user-only
 
 # Only show messages near chunks relevant to a query
 claude-history-search read <session-id> --around "database migration"
@@ -82,7 +82,7 @@ The project is a single Cargo workspace. Key modules:
 - `src/jsonl.rs` — parses Claude Code session JSONL files
 - `src/index.rs` — chunking, embedding, and index building
 - `src/search.rs` — query embedding and ranked session output
-- `src/read.rs` — session playback (user-only or verbose)
+- `src/read.rs` — session playback (full, or `--user-only`)
 - `src/db.rs` — SQLite schema with the [`sqlite-vec`](https://github.com/asg017/sqlite-vec) virtual table
 - `src/llama.rs` — in-process embedding client using `llama-cpp-2`, model download
 
