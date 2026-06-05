@@ -14,7 +14,7 @@ fn format_message(msg: &ParsedMessage) -> String {
 /// Read and display a session's conversation.
 pub fn read_session(
     file_path: &Path,
-    verbose: bool,
+    include_assistant: bool,
     around_lines: Option<&[(i64, i64)]>,
 ) -> Result<String> {
     let content = std::fs::read_to_string(file_path)
@@ -24,7 +24,7 @@ pub fn read_session(
     let filtered: Vec<&ParsedMessage> = messages
         .iter()
         .filter(|msg| {
-            if !verbose && msg.role == "assistant" {
+            if !include_assistant && msg.role == "assistant" {
                 return false;
             }
             if let Some(ranges) = around_lines {

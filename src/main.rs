@@ -30,10 +30,13 @@ enum Commands {
     Read {
         /// Session ID (UUID)
         session_id: String,
-        /// Include assistant responses
+        /// Show only user messages (assistant responses are shown by default)
         #[arg(long)]
+        user_only: bool,
+        /// Deprecated: assistant responses are shown by default; accepted as a no-op
+        #[arg(long, hide = true)]
         verbose: bool,
-        /// Only show messages near relevant chunks
+        /// Only show messages near chunks semantically matching this query
         #[arg(long)]
         around: Option<String>,
     },
@@ -53,7 +56,7 @@ fn claude_dir() -> std::path::PathBuf {
         .join(".claude")
 }
 
-fn run_read(session_id: &str, verbose: bool, around: Option<&str>) -> Result<(), anyhow::Error> {
+fn run_read(session_id: &str, include_assistant: bool, around: Option<&str>) -> Result<(), anyhow::Error> {
     let claude_dir = claude_dir();
     let db_path = llama::db_path();
 
@@ -78,12 +81,7 @@ fn run_read(session_id: &str, verbose: bool, around: Option<&str>) -> Result<(),
             let client = llama::EmbeddingClient::new(&model_path)?;
             let query_emb = client.embed_single(&format!("search_query: {query}"))?;
             let normalized = llama::normalize(&query_emb);
-            let matches = db::search_chunks(&conn, &normalized, 50)?;
-            let ranges: Vec<(i64, i64)> = matches
-                .iter()
-                .filter(|m| m.session_id == session_id)
-                .map(|m| (m.start_line, m.end_line))
-                .collect();
+            let ranges = db::search_chunks_in_session(&conn, &normalized, session_id, 8)?;
             if ranges.is_empty() {
                 eprintln!("Warning: session not indexed, showing full output");
                 None
@@ -100,7 +98,7 @@ fn run_read(session_id: &str, verbose: bool, around: Option<&str>) -> Result<(),
 
     let output = read::read_session(
         &file_path,
-        verbose,
+        include_assistant,
         around_ranges.as_deref(),
     )?;
     println!("{output}");
@@ -200,8 +198,8 @@ fn main() {
         Commands::Search { query, top } => {
             run_search_cmd(&query, top)
         }
-        Commands::Read { session_id, verbose, around } => {
-            run_read(&session_id, verbose, around.as_deref())
+        Commands::Read { session_id, user_only, verbose: _, around } => {
+            run_read(&session_id, !user_only, around.as_deref())
         }
         Commands::Index { force } => {
             run_index(force)
@@ -213,5 +211,37 @@ fn main() {
         let e: anyhow::Error = e;
         eprintln!("Error: {e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_shows_assistant_by_default() {
+        let cli = Cli::try_parse_from(["chs", "read", "abc-123"]).unwrap();
+        match cli.command {
+            Commands::Read { user_only, .. } => {
+                assert!(!user_only, "assistant responses should be shown by default");
+            }
+            _ => panic!("expected Read command"),
+        }
+    }
+
+    #[test]
+    fn read_user_only_flag_hides_assistant() {
+        let cli = Cli::try_parse_from(["chs", "read", "abc-123", "--user-only"]).unwrap();
+        match cli.command {
+            Commands::Read { user_only, .. } => assert!(user_only),
+            _ => panic!("expected Read command"),
+        }
+    }
+
+    #[test]
+    fn read_still_accepts_deprecated_verbose_flag() {
+        // Back-compat: existing `--verbose` habits must keep parsing (no-op).
+        let parsed = Cli::try_parse_from(["chs", "read", "abc-123", "--verbose"]);
+        assert!(parsed.is_ok());
     }
 }
