@@ -183,6 +183,55 @@ pub fn search_chunks(conn: &Connection, query_embedding: &[f32], limit: usize) -
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
+/// Squared L2 distance between a query vector and a stored embedding blob.
+///
+/// vec0 stores embeddings as little-endian `f32` bytes. Both query and chunk
+/// embeddings are unit-normalized at index time, so squared-L2 ordering matches
+/// vec0's own ranking (and cosine ordering) exactly.
+fn l2_sq_distance(query: &[f32], embedding_bytes: &[u8]) -> f32 {
+    embedding_bytes
+        .chunks_exact(4)
+        .zip(query.iter())
+        .map(|(b, q)| {
+            let e = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            let diff = e - q;
+            diff * diff
+        })
+        .sum()
+}
+
+/// Search for the most relevant chunk ranges *within a single session*.
+///
+/// Unlike [`search_chunks`], which ranks chunks globally across every session,
+/// this scopes the candidates to `session_id` in SQL and ranks only that
+/// session's chunks, so its own best matches are returned even when other
+/// sessions contain globally-closer chunks. Cost is O(session), not O(corpus).
+pub fn search_chunks_in_session(
+    conn: &Connection,
+    query_embedding: &[f32],
+    session_id: &str,
+    top_k: usize,
+) -> Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT c.start_line, c.end_line, v.embedding
+         FROM chunks c JOIN vec_chunks v ON v.rowid = c.id
+         WHERE c.session_id = ?1
+         ORDER BY c.chunk_index",
+    )?;
+    let mut scored: Vec<(f32, i64, i64)> = stmt
+        .query_map(params![session_id], |row| {
+            let start: i64 = row.get(0)?;
+            let end: i64 = row.get(1)?;
+            let bytes: Vec<u8> = row.get(2)?;
+            Ok((l2_sq_distance(query_embedding, &bytes), start, end))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+
+    // Stable sort by distance keeps chunk_index order among equally-close chunks.
+    scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(scored.into_iter().take(top_k).map(|(_, s, e)| (s, e)).collect())
+}
+
 pub fn get_session_chunk_ranges(conn: &Connection, session_id: &str) -> Result<Vec<(i64, i64)>> {
     let mut stmt = conn.prepare(
         "SELECT start_line, end_line FROM chunks WHERE session_id = ?1 ORDER BY chunk_index"
@@ -276,6 +325,62 @@ mod tests {
         delete_session_chunks(&conn, "s1").unwrap();
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM chunks WHERE session_id = 's1'", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn test_search_chunks_in_session_ignores_global_rank() {
+        let conn = test_db();
+        for sid in ["s1", "s2"] {
+            let session = SessionRow {
+                id: sid.to_string(), project: "p".to_string(),
+                file_path: format!("/tmp/{sid}.jsonl"), file_mtime: 1000,
+                file_size: 5000, message_count: 10,
+                first_timestamp: Some(900), last_timestamp: Some(1000),
+            };
+            upsert_session(&conn, &session).unwrap();
+        }
+        // s2 has many chunks that exactly match the query, so they occupy the
+        // entire global top-50 by similarity.
+        let exact: Vec<f32> = vec![1.0, 0.0, 0.0, 0.0];
+        for i in 0..60 {
+            insert_chunk(&conn, "s2", i, "s2 chunk", i as i64, i as i64, &exact).unwrap();
+        }
+        // s1's single, less-similar chunk would never make the global top-50.
+        let s1_emb: Vec<f32> = vec![0.0, 1.0, 0.0, 0.0];
+        insert_chunk(&conn, "s1", 0, "s1 chunk", 100, 105, &s1_emb).unwrap();
+
+        let query: Vec<f32> = vec![1.0, 0.0, 0.0, 0.0];
+        let ranges = search_chunks_in_session(&conn, &query, "s1", 5).unwrap();
+
+        // Scoped search must surface s1's own chunk, not be crowded out by s2.
+        assert_eq!(ranges, vec![(100, 105)]);
+    }
+
+    #[test]
+    fn test_search_chunks_in_session_ranks_and_truncates() {
+        let conn = test_db();
+        for sid in ["s1", "s2"] {
+            let session = SessionRow {
+                id: sid.to_string(), project: "p".to_string(),
+                file_path: format!("/tmp/{sid}.jsonl"), file_mtime: 1000,
+                file_size: 5000, message_count: 10,
+                first_timestamp: Some(900), last_timestamp: Some(1000),
+            };
+            upsert_session(&conn, &session).unwrap();
+        }
+        let query: Vec<f32> = vec![1.0, 0.0, 0.0, 0.0];
+        // s1 chunks at decreasing similarity to the query (all unit-normalized).
+        insert_chunk(&conn, "s1", 0, "best", 10, 11, &vec![1.0, 0.0, 0.0, 0.0]).unwrap();
+        insert_chunk(&conn, "s1", 1, "mid", 20, 21, &vec![0.6, 0.8, 0.0, 0.0]).unwrap();
+        insert_chunk(&conn, "s1", 2, "worst", 30, 31, &vec![0.0, 1.0, 0.0, 0.0]).unwrap();
+        // Distractor session whose chunk is identical to the query.
+        insert_chunk(&conn, "s2", 0, "other", 1, 2, &vec![1.0, 0.0, 0.0, 0.0]).unwrap();
+
+        let all = search_chunks_in_session(&conn, &query, "s1", 5).unwrap();
+        assert_eq!(all, vec![(10, 11), (20, 21), (30, 31)], "best-first, s2 excluded");
+
+        let top2 = search_chunks_in_session(&conn, &query, "s1", 2).unwrap();
+        assert_eq!(top2, vec![(10, 11), (20, 21)], "top_k keeps the 2 best");
     }
 
     #[test]

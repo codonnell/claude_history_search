@@ -78,12 +78,7 @@ fn run_read(session_id: &str, verbose: bool, around: Option<&str>) -> Result<(),
             let client = llama::EmbeddingClient::new(&model_path)?;
             let query_emb = client.embed_single(&format!("search_query: {query}"))?;
             let normalized = llama::normalize(&query_emb);
-            let matches = db::search_chunks(&conn, &normalized, 50)?;
-            let ranges: Vec<(i64, i64)> = matches
-                .iter()
-                .filter(|m| m.session_id == session_id)
-                .map(|m| (m.start_line, m.end_line))
-                .collect();
+            let ranges = db::search_chunks_in_session(&conn, &normalized, session_id, 8)?;
             if ranges.is_empty() {
                 eprintln!("Warning: session not indexed, showing full output");
                 None
